@@ -85,6 +85,7 @@ public class LtiLaunchServiceImpl implements LtiLaunchService {
 
         Map<String, Object> messageHintFields = objectMapper.convertValue(providerCustomClaim, LinkedHashMap.class);
         messageHintFields.put("partnerCode", deploymentId);
+        messageHintFields.put("contentId", courseId);
         String ltiMessageHint;
         try {
             ltiMessageHint = objectMapper.writeValueAsString(messageHintFields);
