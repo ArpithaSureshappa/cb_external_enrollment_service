@@ -302,12 +302,13 @@ class LtiLaunchServiceImplTest {
         assertTrue(launchUrl.contains("client_id=portal"));
         assertTrue(launchUrl.contains("lti_deployment_id=IGOT-TESTINGLTIVP-25344"));
         // lti_message_hint is now a URI-encoded JSON of the course's own providerCustomClaim,
-        // plus partnerCode merged in - not courseId itself.
+        // plus partnerCode and contentId merged in - not courseId alone in place of "id".
         String decodedHint = java.net.URLDecoder.decode(
                 launchUrl.substring(launchUrl.indexOf("lti_message_hint=") + "lti_message_hint=".length()),
                 java.nio.charset.StandardCharsets.UTF_8);
         assertTrue(decodedHint.contains("\"id\":\"602ba6d8-da5e-4ffa-8ed3-ffeab3211ebe\""));
         assertTrue(decodedHint.contains("\"partnerCode\":\"IGOT-TESTINGLTIVP-25344\""));
+        assertTrue(decodedHint.contains("\"contentId\":\"" + COURSE_ID + "\""));
     }
 
     @Test
