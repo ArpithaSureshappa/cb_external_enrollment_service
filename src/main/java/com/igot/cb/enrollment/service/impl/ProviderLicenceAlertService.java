@@ -37,10 +37,12 @@ import java.util.TreeMap;
  * licence, checkThresholds marks every threshold the consumption has reached as sent and
  * publishes one alert for the highest reached threshold when it was not already sent; a
  * threshold added below one already sent is only marked. A short-lived Redis lock
- * (licenceAlertLock_partnerId_threshold) stops two pods that read the same flags from both
- * sending a threshold. The alert listener emails it to the provider's recipients in BCC through
- * the notification service. A sent threshold above the consumption is marked not sent again,
- * e.g. after the Over All Limit is raised.
+ * (licenceAlertLock_partnerId_threshold_overAllLimit) stops two pods that read the same flags from
+ * both sending a threshold; with the limit in the key, a threshold marked not sent after the Over
+ * All Limit is raised is never held back by the lock taken under the old limit. The alert
+ * listener emails it to the provider's recipients in BCC through the notification service. A
+ * sent threshold above the consumption is marked not sent again, e.g. after the Over All Limit
+ * is raised.
  */
 @Service
 @Slf4j
@@ -76,14 +78,15 @@ public class ProviderLicenceAlertService {
                     reached.add(threshold);
                 } else if (Boolean.TRUE.equals(sent)) {
                     changedFlags.put(threshold, false);
-                    cacheService.deleteCache(lockKey(partnerId, threshold), cbServerProperties.getDefaultIndex());
+                    cacheService.deleteCache(lockKey(partnerId, threshold, overAllLimit),
+                            cbServerProperties.getDefaultIndex());
                 }
             });
             List<String> recipients = reached.isEmpty() ? List.of() : recipientsOf(settings);
             String lockedOn = Instant.now().toString();
             List<Integer> newlyReached = recipients.isEmpty() ? List.of() : reached.stream()
                     .filter(threshold -> !sentFlags.get(threshold))
-                    .filter(threshold -> cacheService.setIfAbsent(lockKey(partnerId, threshold),
+                    .filter(threshold -> cacheService.setIfAbsent(lockKey(partnerId, threshold, overAllLimit),
                             cbServerProperties.getDefaultIndex(), lockedOn,
                             cbServerProperties.getProviderLicenceAlertLockTtlSeconds()))
                     .toList();
@@ -115,6 +118,7 @@ public class ProviderLicenceAlertService {
     public void sendAlert(Map<String, Object> event) {
         String partnerId = (String) event.get(Constants.PARTNER_ID);
         int threshold = ((Number) event.get(Constants.THRESHOLD)).intValue();
+        long overAllLimit = ((Number) event.get(Constants.OVER_ALL_PROVIDER_LIMIT)).longValue();
         try {
             String partnerName = (String) event.get(Constants.PARTNER_NAME);
             Map<String, Object> params = new HashMap<>();
@@ -131,7 +135,7 @@ public class ProviderLicenceAlertService {
             log.info("Licence alert {}% sent for partnerId: {}", threshold, partnerId);
         } catch (Exception e) {
             log.error("Failed to send licence alert {}% for partnerId: {}", threshold, partnerId, e);
-            markNotSent(partnerId, List.of(threshold));
+            markNotSent(partnerId, List.of(threshold), overAllLimit);
         }
     }
 
@@ -148,7 +152,7 @@ public class ProviderLicenceAlertService {
             producer.push(cbServerProperties.getProviderLicenceAlertTopic(), event, partnerId);
         } catch (Exception e) {
             log.error("Failed to publish licence alert for partnerId: {}", partnerId, e);
-            markNotSent(partnerId, newlyReached);
+            markNotSent(partnerId, newlyReached, overAllLimit);
         }
     }
 
@@ -194,7 +198,7 @@ public class ProviderLicenceAlertService {
      * Marks the thresholds not sent and releases their locks, so the next licence consumed sends
      * them again.
      */
-    private void markNotSent(String partnerId, List<Integer> thresholds) {
+    private void markNotSent(String partnerId, List<Integer> thresholds, long overAllLimit) {
         try {
             Map<Integer, Boolean> notSent = new TreeMap<>();
             thresholds.forEach(threshold -> notSent.put(threshold, false));
@@ -203,7 +207,8 @@ public class ProviderLicenceAlertService {
             log.error("Failed to mark licence alert thresholds {} not sent for partnerId: {}", thresholds, partnerId, e);
         }
         thresholds.forEach(threshold ->
-                cacheService.deleteCache(lockKey(partnerId, threshold), cbServerProperties.getDefaultIndex()));
+                cacheService.deleteCache(lockKey(partnerId, threshold, overAllLimit),
+                        cbServerProperties.getDefaultIndex()));
     }
 
     /**
@@ -293,7 +298,7 @@ public class ProviderLicenceAlertService {
                 .toList();
     }
 
-    private String lockKey(String partnerId, int threshold) {
-        return Constants.LICENCE_ALERT_LOCK_KEY_PREFIX + partnerId + "_" + threshold;
+    private String lockKey(String partnerId, int threshold, long overAllLimit) {
+        return Constants.LICENCE_ALERT_LOCK_KEY_PREFIX + partnerId + "_" + threshold + "_" + overAllLimit;
     }
 }
