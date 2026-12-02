@@ -97,7 +97,11 @@ class ProviderLicenceAlertServiceTest {
             "{\"alertsEnabled\":true,\"recipients\":[{\"name\":\"A\",\"email\":\"a@x.com\"},{\"email\":\"b@x.com\"},{\"email\":\"\"}]}";
 
     private String key(int threshold) {
-        return Constants.LICENCE_ALERT_LOCK_KEY_PREFIX + "p1_" + threshold;
+        return key(threshold, 100);
+    }
+
+    private String key(int threshold, long overAllLimit) {
+        return Constants.LICENCE_ALERT_LOCK_KEY_PREFIX + "p1_" + threshold + "_" + overAllLimit;
     }
 
     private void verifySaved(Map<Integer, Boolean> sentFlags) {
@@ -163,8 +167,8 @@ class ProviderLicenceAlertServiceTest {
     @Test
     void checkThresholds_NothingSaved_WritesDefaultsWholeAndPublishesHighest() {
         stubNotificationData(ALERTS_ON);
-        when(cacheService.setIfAbsent(eq(key(50)), eq(0), anyString(), eq(TTL))).thenReturn(true);
-        when(cacheService.setIfAbsent(eq(key(75)), eq(0), anyString(), eq(TTL))).thenReturn(true);
+        when(cacheService.setIfAbsent(eq(key(50, 1000)), eq(0), anyString(), eq(TTL))).thenReturn(true);
+        when(cacheService.setIfAbsent(eq(key(75, 1000)), eq(0), anyString(), eq(TTL))).thenReturn(true);
 
         alertService.checkThresholds("p1", provider(1000), 760);
 
@@ -201,6 +205,22 @@ class ProviderLicenceAlertServiceTest {
 
         verifyNothingSaved();
         verifyNoInteractions(cacheService, producer);
+    }
+
+    @Test
+    void checkThresholds_LimitRaised_LocksUnderTheNewLimitAndPublishes() {
+        // KB-16410: 35% was sent at 2 of 5 (lock taken under limit 5); the limit was raised to 8 and
+        // 35 marked not sent, so reaching it again at 3 of 8 sends it under a new lock.
+        stubSettings(ALERTS_ON, Map.of(35, false, 50, false));
+        when(cacheService.setIfAbsent(eq(key(35, 8)), eq(0), anyString(), eq(TTL))).thenReturn(true);
+
+        alertService.checkThresholds("p1", provider(8), 3);
+
+        verifySaved(Map.of(35, true));
+        verify(cacheService, never()).setIfAbsent(eq(Constants.LICENCE_ALERT_LOCK_KEY_PREFIX + "p1_35_5"), anyInt(),
+                anyString(), anyLong());
+        verify(producer).push(eq(TOPIC), argThat(event -> Integer.valueOf(35).equals(((Map<?, ?>) event).get(Constants.THRESHOLD))),
+                eq("p1"));
     }
 
     @Test
@@ -329,7 +349,7 @@ class ProviderLicenceAlertServiceTest {
         alertService.sendAlert(alertEvent(90, 36000));
 
         verifySaved(Map.of(90, false));
-        verify(cacheService).deleteCache(key(90), 0);
+        verify(cacheService).deleteCache(key(90, 40000), 0);
         verifyNoInteractions(restTemplate);
     }
 
@@ -342,7 +362,7 @@ class ProviderLicenceAlertServiceTest {
         alertService.sendAlert(alertEvent(50, 20000));
 
         verifySaved(Map.of(50, false));
-        verify(cacheService).deleteCache(key(50), 0);
+        verify(cacheService).deleteCache(key(50, 40000), 0);
     }
 
     @Test
@@ -353,6 +373,6 @@ class ProviderLicenceAlertServiceTest {
 
         alertService.sendAlert(alertEvent(75, 30000));
 
-        verify(cacheService).deleteCache(key(75), 0);
+        verify(cacheService).deleteCache(key(75, 40000), 0);
     }
 }
