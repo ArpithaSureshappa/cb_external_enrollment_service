@@ -661,8 +661,11 @@ public class EnrollmentServiceImpl implements EnrollmentService {
                 increments);
 
         if (incrementUser) {
-            cacheService.deleteCache(counterCacheKey(partnerId, Constants.SCOPE_TYPE_USER_ENROLMENTS, userId, courseType),
-                    cbServerProperties.getRedisIndex());
+            // Both the user-wise count and the active (concurrent) count are cached; clear both so
+            // the next check reads the enrolment just counted.
+            String userCountKey = counterCacheKey(partnerId, Constants.SCOPE_TYPE_USER_ENROLMENTS, userId, courseType);
+            cacheService.deleteCache(userCountKey, cbServerProperties.getRedisIndex());
+            cacheService.deleteCache(userCountKey + "_" + Constants.ACTIVE_COUNT, cbServerProperties.getRedisIndex());
         }
 
         if (updatePartnerLicense) {
@@ -880,7 +883,7 @@ public class EnrollmentServiceImpl implements EnrollmentService {
     }
 
     private long getConcurentCount(String partnerId, String scopeType, String scopeId, String courseType) {
-        String cacheKey = Constants.ENROLMENT_COUNTER_CACHE_PREFIX + partnerId + "_" + scopeType + "_" + scopeId + "_" + courseType + "_" + Constants.ACTIVE_COUNT;
+        String cacheKey = counterCacheKey(partnerId, scopeType, scopeId, courseType) + "_" + Constants.ACTIVE_COUNT;
         String cached = cacheService.getCache(cacheKey, cbServerProperties.getRedisIndex());
         if (StringUtils.isNotBlank(cached)) {
             return Long.parseLong(cached);
@@ -926,7 +929,7 @@ public class EnrollmentServiceImpl implements EnrollmentService {
         long concurentCount = getConcurentCount(partnerId, Constants.SCOPE_TYPE_USER_ENROLMENTS, userId, Constants.COURSE_TYPE_PAID);
         if (concurentCount >= concurrentLimit) {
             response.setResponseCode(HttpStatus.BAD_REQUEST);
-            response.getParams().setMsg(cbServerProperties.getPartnerUserwiseLimitMsg());
+            response.getParams().setMsg(cbServerProperties.getPartnerConcurrentLimitMsg());
             return true;
         }
         return false;
