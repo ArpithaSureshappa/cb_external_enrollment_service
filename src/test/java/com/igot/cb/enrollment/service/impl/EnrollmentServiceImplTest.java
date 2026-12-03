@@ -1308,6 +1308,34 @@ class EnrollmentServiceImplTest {
     }
 
     @Test
+    @DisplayName("validatePartnerEnrollmentLimits: concurrent limit 1, one active course and no cached count - rejected with the concurrent message")
+    void validatePartnerEnrollmentLimits_ConcurrentLimitReached() {
+        // KB-16476: the active count is read from Cassandra (enrolled 1, completed 0) and cached.
+        SBApiResponse response = new SBApiResponse();
+        ObjectNode providerResponse = new ObjectMapper().createObjectNode();
+        providerResponse.put(Constants.CONCURRENT_LIMIT_ENABLED, true);
+        providerResponse.put(Constants.CONCURRENT_LIMIT, 1);
+        String activeKey = Constants.ENROLMENT_COUNTER_CACHE_PREFIX + "partner789_"
+                + Constants.SCOPE_TYPE_USER_ENROLMENTS + "_user123_paid_" + Constants.ACTIVE_COUNT;
+        when(cbServerProperties.getPartnerConcurrentLimitMsg())
+                .thenReturn("Please complete your ongoing courses before enrolling in a new one.");
+        when(cassandraOperation.getRecordsByPropertiesWithoutFiltering(
+                eq(Constants.KEYSPACE_SUNBIRD_COURSES), eq(Constants.TABLE_USER_EXTERNAL_ENROLMENTS_COUNTER),
+                argThat(key -> key != null && Constants.SCOPE_TYPE_USER_ENROLMENTS.equals(key.get(Constants.SCOPE_TYPE))),
+                eq(List.of(Constants.COUNTER_VALUE, Constants.COMPLETED_COUNT)), eq(1)))
+                .thenReturn(List.of(Map.of(Constants.COUNTER_VALUE, 1L, Constants.COMPLETED_COUNT, 0L)));
+
+        KarmaValidationResult karmaResult = ReflectionTestUtils.invokeMethod(
+                enrollmentService, "validatePartnerEnrollmentLimits", "user123", "partner789", "course1", response,
+                providerResponse, new ObjectMapper().createObjectNode(), new HashMap<String, String>());
+
+        assertFalse(karmaResult.isAllowed());
+        assertEquals(HttpStatus.BAD_REQUEST, response.getResponseCode());
+        assertEquals("Please complete your ongoing courses before enrolling in a new one.", response.getParams().getMsg());
+        verify(cacheService).putCache(eq(activeKey), anyInt(), eq(1L));
+    }
+
+    @Test
     @DisplayName("validatePartnerEnrollmentLimits: licenseType unset (treated as user-licence), new user at overall limit - rejected")
     void validatePartnerEnrollmentLimits_OverallLimitReached() {
         String userId = "user123";
@@ -3505,6 +3533,8 @@ class EnrollmentServiceImplTest {
         assertEquals(List.of("COURSE_ENROLMENTS:course1:paid", "USER_ENROLMENTS:user1:paid",
                 "TOTAL_ENROLMENTS:partner1:paid", "USER_GROUP_ENROLMENTS:g1:paid"), scopes(increments));
         verify(cacheService).deleteCache(eq(USER_COUNTER_CACHE_KEY), anyInt());
+        // KB-16476: the active (concurrent) count is cleared too, so the next check sees this enrolment.
+        verify(cacheService).deleteCache(eq(USER_COUNTER_CACHE_KEY + "_" + Constants.ACTIVE_COUNT), anyInt());
         verify(transformUtility).updateContentPartnerLicenseConsumedCount("partner1", 9L);
         verify(licenceAlertService).checkThresholds("partner1", provider, 9L);
     }
@@ -3533,6 +3563,7 @@ class EnrollmentServiceImplTest {
         verify(transformUtility, never()).updateContentPartnerLicenseConsumedCount(any(), anyLong());
         verify(licenceAlertService, never()).checkThresholds(any(), any(), anyLong());
         verify(cacheService, never()).deleteCache(eq(USER_COUNTER_CACHE_KEY), anyInt());
+        verify(cacheService, never()).deleteCache(eq(USER_COUNTER_CACHE_KEY + "_" + Constants.ACTIVE_COUNT), anyInt());
     }
 
     @Test
